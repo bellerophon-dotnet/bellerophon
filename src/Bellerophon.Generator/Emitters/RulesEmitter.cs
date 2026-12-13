@@ -1,4 +1,4 @@
-// <copyright file="RulesEmitter.cs" company="Tangent Atlas">
+﻿// <copyright file="RulesEmitter.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -130,6 +130,10 @@ namespace Bellerophon.Generator.Emitters
             writer.Line();
             writer.Line($"private {Completion}? latestValueWaiter;");
             writer.Line();
+            writer.Line("// Set by every wake, cleared when a cycle starts reading: a wake that arrives while a cycle runs, with nothing waiting");
+            writer.Line("// for it, still wakes the next wait.");
+            writer.Line("private bool isSignalled;");
+            writer.Line();
             writer.Summary($"Initializes a new instance of the {tenant} class. Dispose it (or let the engine host dispose it) to stop listening for latest values.");
             writer.Line("/// <param name=\"partition\">The tenant's partition.</param>");
             writer.Line($"public {tenant}({partition} partition)");
@@ -178,7 +182,12 @@ namespace Bellerophon.Generator.Emitters
             writer.Line("/// <returns>The facts.</returns>");
             writer.Line($"public {Rules}.FactBatch TakeSnapshot()");
             writer.Open();
-            writer.Line("// Forget recorded changes first: any that arrive while the snapshot is read are read again by the next cycle.");
+            writer.Line("// Forget recorded changes and wakes first: any that arrive while the snapshot is read are read again by the next cycle.");
+            writer.Line("lock (this.signalGate)");
+            writer.Open();
+            writer.Line("this.isSignalled = false;");
+            writer.Close();
+            writer.Line();
             foreach (var table in latest)
             {
                 writer.Line($"this.changed{table.Plural}.Clear();");
@@ -210,6 +219,12 @@ namespace Bellerophon.Generator.Emitters
             writer.Line("/// <returns>The changes, or an incomplete batch if the engine fell behind the journal.</returns>");
             writer.Line($"public {Rules}.FactBatch ReadChangesSince(long sequence)");
             writer.Open();
+            writer.Line("// This cycle answers every wake so far; one that arrives from here on wakes the next.");
+            writer.Line("lock (this.signalGate)");
+            writer.Open();
+            writer.Line("this.isSignalled = false;");
+            writer.Close();
+            writer.Line();
             writer.Line("var read = this.partition.ReadChangesSince(sequence);");
             writer.Line("if (!read.IsComplete)");
             writer.Open();
@@ -253,6 +268,12 @@ namespace Bellerophon.Generator.Emitters
             writer.Line($"{Completion} latestValues;");
             writer.Line("lock (this.signalGate)");
             writer.Open();
+            writer.Line("if (this.isSignalled)");
+            writer.Open();
+            writer.Line("// Woken since the last read, while nothing was waiting.");
+            writer.Line("return global::System.Threading.Tasks.Task.CompletedTask;");
+            writer.Close();
+            writer.Line();
             writer.Line($"latestValues = this.latestValueWaiter ??= new {Completion}(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);");
             writer.Close();
             writer.Line();
@@ -312,11 +333,15 @@ namespace Bellerophon.Generator.Emitters
             writer.Close();
             writer.Close();
             writer.Line();
+            writer.Summary("Wakes the rules for a cycle with nothing new in the ledger, for something outside it the rules read, such as the clock or a reference list the server holds. A wake while a cycle runs wakes the next one: it is never lost.");
+            writer.Line("public void Wake() => this.SignalLatestValues();");
+            writer.Line();
             writer.Line("private void SignalLatestValues()");
             writer.Open();
             writer.Line($"{Completion}? waiter;");
             writer.Line("lock (this.signalGate)");
             writer.Open();
+            writer.Line("this.isSignalled = true;");
             writer.Line("waiter = this.latestValueWaiter;");
             writer.Line("this.latestValueWaiter = null;");
             writer.Close();

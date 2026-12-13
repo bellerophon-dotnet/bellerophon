@@ -1,4 +1,4 @@
-// <copyright file="RulesEngineTests.cs" company="Tangent Atlas">
+﻿// <copyright file="RulesEngineTests.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -182,6 +182,28 @@ namespace Bellerophon.Tests
                         Check.That(!tenant.WaitForChangesAsync(engine.AppliedSequence, default).Wait(50), "with nothing new, the engine sleeps");
                     }
 
+                    public static void AWakeWhileACycleRunsIsNotLost()
+                    {
+                        var partition = NewPartition();
+                        using var tenant = new LedgerRulesTenant(partition);
+                        var engine = new TenantRulesEngine(tenant, new TestSessionFactory());
+                        engine.RunCycle();
+
+                        // Nothing is waiting, as while a cycle runs: the wake is kept for the next wait.
+                        tenant.Wake();
+                        Check.That(tenant.WaitForChangesAsync(engine.AppliedSequence, default).IsCompleted, "a wake with nothing waiting wakes the next wait");
+                        engine.RunCycle();
+                        Check.That(!tenant.WaitForChangesAsync(engine.AppliedSequence, default).Wait(50), "the cycle answers it: then the engine sleeps");
+
+                        // A wait ended by a commit leaves its waiter behind; a wake that finds it is kept too.
+                        var waiting = tenant.WaitForChangesAsync(engine.AppliedSequence, default);
+                        AddAccount(partition, withCustodian: true);
+                        Check.That(waiting.Wait(10000), "a commit ends the wait");
+                        engine.RunCycle();
+                        tenant.Wake();
+                        Check.That(tenant.WaitForChangesAsync(engine.AppliedSequence, default).IsCompleted, "a wake after it still wakes the next wait");
+                    }
+
                     public static void RefusedDecisionsCommitNothing()
                     {
                         var partition = NewPartition();
@@ -317,6 +339,12 @@ namespace Bellerophon.Tests
         /// </summary>
         [Fact]
         public void LatestValuesAreConflated() => Run(nameof(this.LatestValuesAreConflated));
+
+        /// <summary>
+        /// A wake that arrives while a cycle runs, with nothing waiting for it, wakes the next wait: it is never lost.
+        /// </summary>
+        [Fact]
+        public void AWakeWhileACycleRunsIsNotLost() => Run(nameof(this.AWakeWhileACycleRunsIsNotLost));
 
         /// <summary>
         /// When a decision is refused, nothing the cycle decided is committed, and the next cycle decides again.
